@@ -15,6 +15,11 @@ function load() {
   return { v: 1, sessions: [], active: null, settings: { ...DEF_SETTINGS } };
 }
 let S = load();
+// Core arrived after some phones had already set up Shanin's program as their own copy.
+if (S.settings.own && S.settings.template === 'shanin' && !S.settings.core && S.program && !Object.values(S.program).some(p => p?.title === 'Core')) {
+  S.program[30] ??= JSON.parse(JSON.stringify(PROGRAM[30]));
+}
+if (S.settings.own) S.settings.core = true;
 let saveT = 0;
 function save() {
   clearTimeout(saveT);
@@ -142,8 +147,8 @@ const here = d => {
 const allDays = () => locs().flatMap(l => locDays(l.id));
 const normWarm = x => (typeof x === 'string' ? { n: x } : x);
 const isRunDay = d => !!prog()[d]?.ex.length && prog()[d].ex.every(e => e.t === 'run');
-// Non-run workouts in order form the cycle.
-const rotation = () => order().filter(d => !isRunDay(d));
+// Non-run workouts in order form the cycle; an `extra` one (Core) can be started any time but isn't in it.
+const rotation = () => order().filter(d => !isRunDay(d) && !prog()[d].extra);
 function nextUp() {
   const rot = rotation();
   const last = [...S.sessions].reverse().find(s => rot.includes(baseDay(s.day)));
@@ -258,7 +263,8 @@ function newEx(def, before) {
     const ls = last ? doneSets(last.ex) : [];
     ex.sets = Array.from({ length: def.sets || 3 }, (_, i) => {
       const src = ls[i] || ls.at(-1);
-      return { w: src?.w ?? '', r: src?.r ?? (def.t === 't' && firstNum(def.target) ? String(firstNum(def.target)) : ''), d: false };
+      return { w: src?.w ?? '', r: src?.r ?? (def.t === 't' && firstNum(def.target) ? String(firstNum(def.target))
+        : def.t === 'bw' && /^\d+$/.test(def.target || '') ? def.target : ''), d: false }; // a fixed count (Core: 10, 20) is filled in so ✓ works straight away
     });
   }
   return ex;
@@ -990,6 +996,7 @@ function addLocation() {
     if (isRunDay(d)) continue;
     const of = baseDay(d);
     if (!S.settings.own && of === 2) continue; // the built-in Speed + Core day is shared
+    if (prog()[d].extra) continue; // so is a stand-alone one like Core
     const p = clone(prog()[d]);
     Object.assign(p, { title: `${p.short} · ${name}`, of, loc: id });
     S.program[base + of] = p;
@@ -1246,7 +1253,7 @@ function applyTemplate() {
       for (const def of Object.values(pre.days)) S.program[newKey()] = { ...clone(def), loc: id, title: def.title.replace(/· .*$/, `· ${name}`) };
     } else {
       for (const d of order()) {
-        if (isRunDay(d)) continue;
+        if (isRunDay(d) || prog()[d].extra) continue;
         const p = clone(prog()[d]);
         S.program[newKey()] = { ...p, title: `${p.short} · ${name}`, of: d, loc: id };
       }
@@ -1390,7 +1397,9 @@ function vProgram() {
           return `<div class="pe-days"><span>Day</span><div class="chips">${[1, 2, 3, 4, 5, 6, 0].map(k =>
             `<button class="chip ${ui.draftDay === k ? 'on' : ''}" data-act="pe-day" data-v="${k}" ${taken.has(k) ? `disabled aria-label="${DAYS[k]} (taken)"` : ''}>${DAYS[k].slice(0, 3)}</button>`).join('')}
             <button class="chip ${ui.draftDay === 'none' ? 'on' : ''}" data-act="pe-day" data-v="none">No set day</button></div>
-            <small class="muted">Days with another workout are greyed out.</small></div>`;
+            <small class="muted">Days with another workout are greyed out.</small>
+            ${ui.draftDay === 'none' ? `<div class="chips"><button class="chip ${p.extra ? '' : 'on'}" data-act="pe-cycle" data-v="0">In the cycle</button><button class="chip ${p.extra ? 'on' : ''}" data-act="pe-cycle" data-v="1">Any time</button></div>
+            <small class="muted">${p.extra ? 'Not in the cycle. Start it from Today whenever you want.' : 'Today suggests it in turn with the others.'}</small>` : ''}</div>`;
         })()}
       </section>
       ${S.active?.day === ui.pd ? '<p class="pe-live">You’re doing this workout now. Saving updates it right away and keeps the sets you’ve logged.</p>' : ''}
@@ -1429,6 +1438,7 @@ function saveProgram() {
   // Moved to another day (or off the calendar)?
   let to = d;
   if (!p.loc) to = ui.draftDay === 'none' ? (d < 7 ? newKey() : d) : ui.draftDay;
+  if (to < 7) delete p.extra; // a workout with its own day is always in the cycle
   if (to !== d && !ui.progNew) moveProgram(d, to);
   saveProgramDay(to, p);
   if (S.active?.day === to && old) { applyToActive(old, p); save(); toast(to !== d ? `Saved · moved to ${to < 7 ? DAYS[to] : 'no set day'}` : 'Saved · updated this workout too'); }
@@ -1541,23 +1551,51 @@ function startWork(sec, work, ready = false) {
   renderRest(true);
 }
 const workLeft = r => (r.paused != null ? r.paused : r.end - Date.now());
+// The next set of a timed exercise still to do, after the one just finished (-1 if none).
+const nextTimedSet = k => (k.ex && k.set && S.active?.ex.includes(k.ex)
+  ? k.ex.sets.findIndex((s, j) => j > k.ex.sets.indexOf(k.set) && !s.d) : -1);
 function finishWork(r) {
   const k = r.work;
   r.done = true; r.paused = null; r.end = Date.now();
   chime();
-  keepAwake(false);
   if (k.warm) k.warm.d = true;
   else if (k.set) { k.set.r = String(Math.round(r.total)); k.set.d = true; }
+  // Timed sets run back to back: set, rest on the big timer, next set starts by itself.
+  r.next = nextTimedSet(k);
+  if (r.next < 0) keepAwake(false);
   if (S.active) save();
   if (ui.screen === 'workout' && !ui.edit) render();
   else renderRest(true);
-  // show "Done" for a moment, then move on to rest
-  setTimeout(() => {
-    if (ui.rest !== r) return;
-    ui.rest = null;
-    if (k.ex && S.active?.ex.includes(k.ex)) startRest(k.ex.rest);
-    renderRest(true);
-  }, 2500);
+  // show "Done" for a moment, then rest (and the next set) or the usual rest pill
+  setTimeout(() => { if (ui.rest === r) moveOn(r); }, r.next >= 0 ? 1500 : 2500);
+}
+function moveOn(r) {
+  const k = r.work;
+  if (r.next >= 0 && S.active?.ex.includes(k.ex)) return startGap(k.ex, r.next, r.min);
+  ui.rest = null;
+  keepAwake(false);
+  if (k.ex && S.active?.ex.includes(k.ex)) startRest(k.ex.rest);
+  renderRest(true);
+}
+// Rest between timed sets, on the same big ring. When it runs out the next set starts.
+function startGap(ex, j, min = false) {
+  const sec = Math.round(n(ex.rest)) || 10;
+  ui.rest = { end: Date.now() + sec * 1000, total: sec, rung: false, gap: true, paused: null, ready: false, min, done: false, cue: null,
+    work: { ex, set: ex.sets[j], label: ex.n, sub: `Next: set ${j + 1} of ${ex.sets.length}` } };
+  keepAwake(true);
+  renderRest(true);
+}
+function endGap(r) {
+  const { ex, set } = r.work, j = ex.sets.indexOf(set);
+  if (j < 0 || !S.active?.ex.includes(ex)) { ui.rest = null; keepAwake(false); renderRest(true); return; }
+  const sec = Math.round(n(set.r)) || firstNum(ex.target) || 30;
+  set.r = String(sec);
+  ui.rest = { end: Date.now() + sec * 1000, total: sec, rung: false, work: { ex, set, label: ex.n, sub: `Set ${j + 1} of ${ex.sets.length}` },
+    paused: null, ready: false, min: r.min, done: false, cue: null };
+  tone(988, 0.35, 0, 0.35); navigator.vibrate?.(250);
+  keepAwake(true);
+  persist();
+  if (ui.screen === 'workout' && !ui.edit) render(); else renderRest(true);
 }
 
 const $timer = document.getElementById('timer');
@@ -1565,7 +1603,7 @@ const RING = 2 * Math.PI * 92;
 function renderRest(rebuild = false) {
   const r = ui.rest;
   const visible = r && ui.screen === 'workout' && !ui.edit;
-  if (r?.work && !r.done && r.paused == null && Date.now() >= r.end) return finishWork(r);
+  if (r?.work && !r.done && r.paused == null && Date.now() >= r.end) return r.gap ? endGap(r) : finishWork(r);
   // big timer
   if (visible && r.work && !r.min) {
     $rest.className = ''; $rest.innerHTML = '';
@@ -1579,7 +1617,8 @@ function renderRest(rebuild = false) {
     const left = Math.max(0, Math.ceil(workLeft(r) / 1000));
     $rest.className = 'show work';
     $rest.innerHTML = `<div class="rest-bar" style="transform:scaleX(${r.done ? 1 : Math.max(0, Math.min(1, left / r.total))})"></div>
-      <button class="rest-t" data-act="tm-max">${esc(r.work.label)} ${r.done ? '· Done' : r.paused != null ? `${fmtDur(left)} · Paused` : fmtDur(left)}</button>
+      <button class="rest-t" data-act="tm-max">${r.gap ? `Rest ${fmtDur(left)} · then set ${r.work.ex.sets.indexOf(r.work.set) + 1}${r.paused != null ? ' · Paused' : ''}`
+        : `${esc(r.work.label)} ${r.done ? '· Done' : r.paused != null ? `${fmtDur(left)} · Paused` : fmtDur(left)}`}</button>
       ${r.done ? '' : `<button data-act="tm-pause">${r.paused != null ? 'Go' : 'Pause'}</button>`}<button data-act="rest-x" aria-label="Stop">✕</button>`;
     return;
   }
@@ -1592,14 +1631,15 @@ function renderRest(rebuild = false) {
     <span class="rest-t">${left > 0 ? `Rest ${fmtDur(left)}` : 'Go'}</span>
     <button data-act="rest-add">+30</button><button data-act="rest-x" aria-label="Dismiss">✕</button>`;
 }
-const timerState = r => (r.done ? 'done' : r.ready ? 'ready' : r.paused != null ? 'paused' : 'run');
+const baseState = r => (r.done ? 'done' : r.ready ? 'ready' : r.paused != null ? 'paused' : 'run');
+const timerState = r => (r.gap ? 'gap ' : '') + baseState(r);
 function buildTimer(r) {
-  const st = timerState(r);
-  $timer.dataset.state = st;
-  $timer.className = `show ${st}`;
+  const st = baseState(r);
+  $timer.dataset.state = timerState(r);
+  $timer.className = `show ${timerState(r)}`;
   $timer.innerHTML = `<div class="tm-top">
       <button class="icon" data-act="tm-min" aria-label="Minimize">${I.down}</button>
-      <p class="eyebrow">${esc(r.work.label)}</p>
+      <p class="eyebrow">${r.gap ? 'Rest · ' : ''}${esc(r.work.label)}</p>
       <button class="icon" data-act="rest-x" aria-label="Stop timer">✕</button>
     </div>
     <button class="tm-ring" ${st === 'done' ? 'data-act="rest-x"' : 'data-act="tm-pause"'} aria-label="${st === 'run' ? 'Pause' : st === 'done' ? 'Close' : 'Start'}">
@@ -1609,8 +1649,8 @@ function buildTimer(r) {
     </button>
     <p class="tm-sub">${esc(r.work.sub || '')}</p>
     <div class="tm-btns">${st === 'done'
-      ? `<button class="btn primary xl" data-act="rest-x">${r.work.ex?.rest && S.settings.rest ? 'Start rest' : 'Close'}</button>`
-      : `<button class="tm-b" data-act="tm-reset" ${st === 'ready' ? 'disabled' : ''}>Reset</button>
+      ? `<button class="btn primary xl" data-act="rest-x">${r.next >= 0 ? `Rest, then set ${r.next + 1}` : r.work.ex?.rest && S.settings.rest ? 'Start rest' : 'Close'}</button>`
+      : `${r.gap ? '<button class="tm-b" data-act="tm-skip">Skip</button>' : `<button class="tm-b" data-act="tm-reset" ${st === 'ready' ? 'disabled' : ''}>Reset</button>`}
          <button class="tm-b main" data-act="tm-pause">${st === 'ready' ? `${I.play}Start` : st === 'paused' ? `${I.play}Resume` : `${I.pause}Pause`}</button>
          <button class="tm-b" data-act="rest-add">+15s</button>`}</div>`;
 }
@@ -1618,7 +1658,8 @@ function tickTimer(r) {
   const ms = Math.max(0, workLeft(r)), left = Math.ceil(ms / 1000);
   const t = $timer.querySelector('[data-tm=t]'), sub = $timer.querySelector('[data-tm=s]'), ring = $timer.querySelector('.tm-prog');
   if (t) t.textContent = fmtDur(left);
-  if (sub) sub.textContent = r.done ? `${fmtDur(r.total)} held` : r.ready ? 'Tap to start' : r.paused != null ? 'Paused · tap to resume' : 'Tap to pause';
+  if (sub) sub.textContent = r.done ? (r.next >= 0 || !r.work.set ? `${fmtDur(r.total)} held` : `All ${r.work.ex.sets.length} sets done`)
+    : r.ready ? 'Tap to start' : r.paused != null ? 'Paused · tap to resume' : r.gap ? 'Rest · tap to pause' : 'Tap to pause';
   ring?.setAttribute('stroke-dashoffset', r.done ? 0 : (RING * (1 - Math.min(1, ms / (r.total * 1000)))).toFixed(1));
   $timer.classList.toggle('last', !r.done && left <= 3);
   // 3-2-1 ticks before the end
@@ -2083,6 +2124,7 @@ const actions = {
   'loc-add': addLocation,
   'loc-del': b => removeLocation(b.dataset.v),
   'loc-ren': b => renameLocation(b.dataset.v),
+  'pe-cycle': b => { if (b.dataset.v === '1') ui.draft.extra = true; else delete ui.draft.extra; render(); },
   'pe-day': b => { ui.draftDay = b.dataset.v === 'none' ? 'none' : +b.dataset.v; render(); },
   set: b => {
     const k = b.dataset.k, v = b.dataset.v;
@@ -2100,12 +2142,13 @@ const actions = {
   },
   'rest-x': () => {
     const r = ui.rest;
+    // closing a finished timed set goes straight to rest (and on to the next set)
+    if (r?.done && r.work) return moveOn(r);
     ui.rest = null;
     keepAwake(false);
-    // closing a finished timed set goes straight to rest
-    if (r?.done && r.work.ex && S.active?.ex.includes(r.work.ex)) startRest(r.work.ex.rest);
     renderRest(true);
   },
+  'tm-skip': () => { const r = ui.rest; if (r?.gap) endGap(r); },
   'tm-pause': () => {
     const r = ui.rest; if (!r?.work || r.done) return;
     wakeAudio();
