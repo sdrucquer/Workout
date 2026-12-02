@@ -3,6 +3,7 @@
 // Types: w = weight × reps, bw = reps (optional added or assisted weight),
 //        t = seconds, run = distance + time, strides = count.
 // alts: other exercises you can switch to in one tap (each keeps its own history).
+// extra: true on a workout keeps it out of the cycle (start it any time).
 // Warm-ups: { n: name, reps: '10', sec: 120 } — reps and sec are optional.
 // This is the default program; edits made in the app are saved on the device
 // and take priority over it.
@@ -61,6 +62,20 @@ export const PROGRAM = {
       { k: 'sl-rdl', n: 'Single-Leg RDL', t: 'bw', sets: 2, target: '8/leg', rest: 30, sec: 'Durability · 2 rounds' },
       { k: 'soleus', n: 'Bent-Knee Soleus Raises', t: 'bw', sets: 2, target: '12–15/leg', rest: 30, sec: 'Durability · 2 rounds' },
       { k: 'tib-raise', n: 'Tibialis Raises', t: 'bw', sets: 2, target: '15–20', rest: 30, sec: 'Durability · 2 rounds' },
+    ],
+  },
+  // A stand-alone core workout: no set day and not part of the cycle (`extra`),
+  // so it never pushes Push/Speed/Pull/Legs around. Start it any time from Today.
+  // Timed sets run back to back on the big timer: set, rest, set, rest, set.
+  30: {
+    title: 'Core', short: 'Core', extra: true,
+    warmup: [],
+    ex: [
+      { k: 'dead-bug', n: 'Dead Bugs', t: 'bw', sets: 4, target: '10', rest: 30 },
+      { k: 'russian-twist', n: 'Russian Twists', t: 'bw', sets: 3, target: '20', rest: 30 },
+      { k: 'crunch', n: 'Crunches', t: 'bw', sets: 3, target: '10', rest: 30 },
+      { k: 'scissor-kick', n: 'Scissor Kicks', t: 't', sets: 3, target: '60s', rest: 30 },
+      { k: 'plank', n: 'Plank', t: 't', sets: 3, target: '45s', rest: 30 },
     ],
   },
   0: {

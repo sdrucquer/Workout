@@ -271,6 +271,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .tm-track { fill: none; stroke: var(--surface-2); stroke-width: 10; }
 .tm-prog { fill: none; stroke: var(--accent); stroke-width: 10; stroke-linecap: round; filter: drop-shadow(0 0 8px var(--accent-soft)); }
 #timer.paused .tm-prog { stroke: var(--muted); filter: none; }
+#timer.gap .tm-prog { stroke: var(--text); opacity: .45; filter: none; }
+#timer.gap.paused .tm-prog { stroke: var(--muted); opacity: 1; }
 .tm-num { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
 .tm-num b { font-size: clamp(64px, 22vw, 96px); font-weight: 700; letter-spacing: -.03em; line-height: 1; }
 .tm-num span { font-size: 15px; font-weight: 600; color: var(--muted); }
@@ -503,6 +505,8 @@ html:has(#sheet.open), html:has(#sheet.open) body { overflow: hidden; }
 [data-theme="neon"] #rest.urgent .rest-t { color: var(--pink); }
 [data-theme="neon"] #timer .tm-prog { stroke: var(--orange); }
 [data-theme="neon"] #timer.last .tm-prog { stroke: var(--pink); }
+[data-theme="neon"] #timer.gap .tm-prog { stroke: var(--accent); opacity: 1; filter: drop-shadow(0 0 8px var(--accent)); }
+[data-theme="neon"] #timer.gap.paused .tm-prog { stroke: var(--muted); filter: none; }
 
 /* Workout complete */
 [data-theme="neon"] .summary.nc { position: relative; animation: nc-shake .45s ease-out .55s both; }
