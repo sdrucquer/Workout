@@ -188,6 +188,10 @@ const bestE1 = ex => Math.max(0, ...doneSets(ex).map(s => e1(n(s.w), n(s.r))));
 // Weight on a set: bodyweight lifts count assistance as negative.
 const sw = (ex, s) => (ex.assist ? -n(s.w) : n(s.w));
 const sgn = w => (w > 0 ? `+${fw(w)}` : w < 0 ? `−${fw(-w)}` : '');
+// Band work (face pulls, pushdowns): the band is the resistance, so body weight doesn't count.
+// Band-assisted pull-ups, banded push-ups and the like still move your body.
+const isBand = ex => ex.t === 'bw' && !ex.assist && /\bband(ed)?\b/i.test(ex.n || '')
+  && !/assist|push[- ]?ups?\b|pull[- ]?ups?\b|chin[- ]?ups?\b|\bdips?\b|squat|lunge/i.test(ex.n);
 // Body weight for a session (saved when it started) or from Settings.
 const bwOf = sess => n(sess?.bw) || n(S.settings.bw);
 
@@ -577,22 +581,22 @@ function vCard(ex, i, before) {
     </section>`;
   }
 
-  const isW = ex.t !== 't', isBW = ex.t === 'bw';
+  const isW = ex.t !== 't', isBW = ex.t === 'bw', band = isBand(ex);
   // Bodyweight lifts: tap the column header to switch between added (+) and assisted (−) weight.
-  const unitLbl = ex.t === 'w' ? unit()
+  const unitLbl = ex.t === 'w' || band ? unit()
     : isBW ? `<button class="mode" data-act="assist" data-i="${i}">${ex.assist ? `−${unit()} assist` : `+${unit()}`} ⇄</button>` : '';
   // tiny "last …" caption inside each box: what you did on this same set last time
   const cap = t => (t === '' ? '' : `<small class="was">last ${esc(t)}</small>`);
   const rows = ex.sets.map((s, j) => {
     const pr = isPR(ex, j, before), l = lastSets[j];
-    const lw = !l ? '' : isBW ? (sw(last.ex, l) ? sgn(sw(last.ex, l)) : 'BW') : fw(n(l.w));
+    const lw = !l ? '' : isBW ? (sw(last.ex, l) ? sgn(sw(last.ex, l)) : band ? 'Band' : 'BW') : fw(n(l.w));
     const lr = !l ? '' : fw(n(l.r)) + (ex.t === 't' ? 's' : '');
     const timer = !isW && !s.d && !ui.edit
       ? `<button class="timer-btn in" data-act="set-timer" data-i="${i}" data-j="${j}">${I.play}Start</button>` : '<span></span>';
     const fl = s.d && ui.flash && ui.flash.i === i && ui.flash.j === j && Date.now() - ui.flash.at < 1200 && !ui.edit;
     return `<div class="set ${s.d ? 'done' : ''} ${pr ? 'is-pr' : ''} ${fl ? 'flash' : ''}">${fl ? '<b class="plus" aria-hidden="true">+1 set</b>' : ''}
       <span class="sn">${pr ? '<b>PR</b>' : j + 1}</span>
-      ${isW ? `<span class="cell"><input class="in ${l ? 'has-was' : ''}" inputmode="decimal" data-f="w" data-i="${i}" data-j="${j}" value="${esc(s.w)}" placeholder="${isBW ? (ex.assist ? '0' : 'BW') : '0'}" aria-label="${isBW && ex.assist ? 'Assistance' : 'Weight'}">${cap(lw)}</span>` : timer}
+      ${isW ? `<span class="cell"><input class="in ${l ? 'has-was' : ''}" inputmode="decimal" data-f="w" data-i="${i}" data-j="${j}" value="${esc(s.w)}" placeholder="${band ? 'Band' : isBW ? (ex.assist ? '0' : 'BW') : '0'}" aria-label="${isBW && ex.assist ? 'Assistance' : 'Weight'}">${cap(lw)}</span>` : timer}
       <span class="cell"><input class="in ${l ? 'has-was' : ''}" inputmode="numeric" data-f="r" data-i="${i}" data-j="${j}" value="${esc(s.r)}" placeholder="0" aria-label="${ex.t === 't' ? 'Seconds' : 'Reps'}">${cap(lr)}</span>
       <button class="chk ${s.d ? 'on' : ''}" data-act="set-done" data-i="${i}" data-j="${j}" aria-label="Done">${I.check}</button>
     </div>`;
@@ -612,7 +616,7 @@ function vCard(ex, i, before) {
   // with body weight known, show what you're actually moving on a bodyweight lift
   const bwv = bwOf(cur());
   let load = '';
-  if (isBW && bwv) {
+  if (isBW && !band && bwv) {
     const s0 = ex.sets.find(s => s.d) || ex.sets[0];
     const add = s0 ? sw(ex, s0) : 0;
     load = `<span class="load">${foot ? ' · ' : ''}Moving ${fw(bwv + add)} ${unit()}${add ? ` (${fw(bwv)} ${add > 0 ? '+' : '−'} ${fw(Math.abs(add))})` : ''}</span>`;
@@ -743,7 +747,7 @@ function metricsFor(def) {
   const t = def.t;
   if (t === 'w') return [['w', 'Top set'], ['e', 'Est. 1RM']];
   if (t === 'run') return [['dist', 'Distance'], ['pace', 'Pace']];
-  if (t === 'bw' && series(def.k, 'l').length) return [['r', 'Reps'], ['l', 'Load']];
+  if (t === 'bw' && !isBand({ t, n: def.n }) && series(def.k, 'l').length) return [['r', 'Reps'], ['l', 'Load']];
   return [];
 }
 const pickMetric = def => (metricsFor(def).some(x => x[0] === ui.metric) ? ui.metric : defMetric(def.t));
@@ -2100,7 +2104,7 @@ const actions = {
       } });
     }
     items.push({ label: 'Swap for another exercise', fn: () => openAddExercise(i) });
-    if (ex.t === 'bw') items.push({ label: ex.assist ? 'Log added weight instead' : 'Log assisted weight instead', fn: () => { ex.assist = !ex.assist; } });
+    if (ex.t === 'bw' && !isBand(ex)) items.push({ label: ex.assist ? 'Log added weight instead' : 'Log assisted weight instead', fn: () => { ex.assist = !ex.assist; } });
     items.push({ label: 'Skip exercise', fn: () => { ex.skip = true; } });
     if (ex.sets) {
       items.push({ label: 'Add set', fn: () => { const l = ex.sets.at(-1); ex.sets.push({ w: l?.w ?? '', r: l?.r ?? '', d: false }); } });
