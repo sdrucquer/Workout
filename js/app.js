@@ -43,6 +43,7 @@ const ui = {
   sheet: null,
   weekOff: 0,         // 0 = this week, -1 = last week, …
   selDay: null,       // date key picked in the week strip
+  logging: false,     // quick log open: today shows the "what did you do" picker too
   pd: null,           // program editor: which workout
   draft: null,        // program editor: working copy
 };
@@ -283,10 +284,10 @@ function pickVariant(def, before) {
   for (const o of [def, ...def.alts]) { const l = lastFor(o.k, before); if (l && l.s.start > bt) { bt = l.s.start; best = o; } }
   return variant(def, best);
 }
-function buildSession(day) {
-  const p = prog()[day], now = Date.now();
+function buildSession(day, now = Date.now()) {
+  const p = prog()[day];
   const s = {
-    id: uid(), day, title: p.title, date: dk(new Date()), start: now, end: null,
+    id: uid(), day, title: p.title, date: dk(new Date(now)), start: now, end: null,
     warm: (p.warmup || []).map(x => ({ ...normWarm(x), d: false })),
     // from = the program slot an exercise fills, so edits made mid-workout land on the right one
     ex: p.ex.map(def => ({ ...newEx(pickVariant(def, now), now), from: def.k })),
@@ -294,12 +295,80 @@ function buildSession(day) {
   if (n(S.settings.bw)) s.bw = S.settings.bw;
   return s;
 }
+// ---------- quick log ----------
+// "I ran", "I did arms": a session with no exercises, so it counts for the week, the streak and
+// (for your own workouts) what's next. Weights can be added later, which makes it a normal session.
+// kind: lift | cardio. A quick session has quick: true and end === start unless minutes were added.
+const QUICK_LIFT = ['Arms', 'Upper body', 'Full body'], QUICK_CARDIO = ['Run', 'Bike', 'Sport'];
+const durTxt = s => (s.end > s.start ? `${mins(s.end - s.start)} min` : '');
+const isLiftDay = s => (s.quick ? s.kind !== 'cardio' : s.ex.some(ex => !ex.run && hasData(ex)));
+const isCardioDay = s => (s.quick ? s.kind === 'cardio' : s.ex.some(ex => ex.run && hasData(ex)));
+// the bare quick log of this workout on this day, if there is one
+const sameWork = (s, day, title) => (day != null ? s.day != null && baseDay(s.day) === day : s.day == null && s.title === title);
+function toggleQuick(date, day, title, kind) {
+  const on = S.sessions.filter(s => s.date === date && sameWork(s, day, title));
+  if (on.length) {
+    const q = on.find(s => s.quick);
+    if (!q) return toast('Already logged with weights');
+    S.sessions = S.sessions.filter(s => s !== q);
+    save(); render(); toast(`${q.title} removed`);
+    return;
+  }
+  // Midday, or just after whatever else was logged that day, so the order stays right.
+  const same = S.sessions.filter(s => s.date === date);
+  let start = fromDk(date).getTime() + 12 * 36e5;
+  if (date === dk(new Date())) start = Date.now();
+  else if (same.length) start = Math.min(fromDk(date).getTime() + 864e5 - 1000, Math.max(start, ...same.map(s => s.end + 60000)));
+  const s = { id: uid(), day, title, date, start, end: start, warm: [], ex: [], quick: true, kind };
+  if (n(S.settings.bw)) s.bw = S.settings.bw;
+  S.sessions.push(s); sortSessions(); save(); render();
+  toast(`${title} logged`);
+}
+function quickPicker(date) {
+  const list = S.sessions.filter(s => s.date === date);
+  const chip = (day, title, kind, label = title) => {
+    const on = list.some(s => sameWork(s, day, title));
+    return `<button class="chip ${on ? 'on' : ''}" data-act="quick" data-date="${date}" data-day="${day ?? ''}" data-v="${esc(title)}" data-kind="${kind}" aria-pressed="${on}">${on ? I.check : ''}${esc(label)}</button>`;
+  };
+  // your own names from before (or logged on this day) come back as buttons
+  const mine = kind => [...new Set([...S.sessions].reverse().filter(s => s.quick && s.day == null && s.kind === kind).map(s => s.title))].slice(0, 4);
+  const names = (base, kind) => [...new Set([...base, ...mine(kind), ...list.filter(s => s.quick && s.day == null && s.kind === kind).map(s => s.title)])];
+  const days = order(), hasRun = days.some(isRunDay);
+  const other = kind => `<button class="chip add" data-act="quick-other" data-date="${date}" data-kind="${kind}" aria-label="Something else">${I.plus}</button>`;
+  return `<section class="quick">
+    <p class="eyebrow">${list.length ? 'Did something else too?' : 'What did you do?'}</p>
+    ${days.length ? `<p class="lbl">Your workouts</p><div class="chips">${days.map(d => chip(d, prog()[d].title, isRunDay(d) ? 'cardio' : 'lift', prog()[d].short)).join('')}</div>` : ''}
+    <p class="lbl">Other lifting</p><div class="chips">${names(QUICK_LIFT, 'lift').map(t => chip(null, t, 'lift')).join('')}${other('lift')}</div>
+    <p class="lbl">Other cardio</p><div class="chips">${names(QUICK_CARDIO.filter(t => t !== 'Run' || !hasRun), 'cardio').map(t => chip(null, t, 'cardio')).join('')}${other('cardio')}</div>
+    <p class="muted small">Tap to log it, tap again to undo. Weights are optional.</p></section>`;
+}
+// Weeks in a row with enough active days (3, or your plan if it's fewer). This week only
+// adds to it; it can't break the streak until it's over.
+const streakNeed = () => Math.min(3, weekTarget());
+function weekDays(off, test = () => true) {
+  const a = weekStart(off), b = weekStart(off + 1), A = dk(a), B = dk(b);
+  return new Set(S.sessions.filter(s => s.date >= A && s.date < B && test(s)).map(s => s.date)).size;
+}
+function weekStreak() {
+  let k = weekDays(0) >= streakNeed() ? 1 : 0;
+  for (let off = -1; weekDays(off) >= streakNeed(); off--) k++;
+  return k;
+}
+function weekLine() {
+  if (!S.sessions.length) return '';
+  const lift = weekDays(ui.weekOff, isLiftDay), cardio = weekDays(ui.weekOff, isCardioDay);
+  const days = (c, w) => `<b>${c}</b> ${c === 1 ? 'day' : 'days'} ${w}`;
+  let streak = '';
+  if (ui.weekOff === 0) {
+    const k = weekStreak(), left = streakNeed() - weekDays(0), more = `${left} more ${left === 1 ? 'day' : 'days'}`;
+    streak = k ? `<b>${k}-week streak</b>${left > 0 ? ` · ${more} to keep it` : ''}` : `${more} to start a week streak`;
+  }
+  return `<div class="week-sum"><p><span><i></i>${days(lift, 'lifting')}</span><span><i class="cardio"></i>${days(cardio, 'cardio')}</span></p>${streak ? `<p class="wk-streak">${streak}</p>` : ''}</div>`;
+}
 const cur = () => ui.edit || S.active;
 const isNeon = () => S.settings.theme === 'neon';
-function weekCount() {
-  const now = new Date(), mon = new Date(now); mon.setDate(now.getDate() - ((now.getDay() + 6) % 7)); mon.setHours(0, 0, 0, 0);
-  return S.sessions.filter(s => s.start >= mon.getTime()).length;
-}
+// days this week with anything logged
+const weekCount = () => weekDays(0);
 // The program entry an exercise in a session came from.
 const baseDef = (w, ex) => prog()[w.day]?.ex.find(d => d.k === (ex.base || ex.k));
 
@@ -372,13 +441,13 @@ function weekStart(off) {
 // Monday–Sunday strip; arrows or a swipe move between weeks, a tap shows that day.
 function weekStrip() {
   const today = dk(new Date()), mon = weekStart(ui.weekOff), sel = ui.selDay || today;
-  const done = new Set(S.sessions.map(s => s.date));
+  const done = new Set(S.sessions.map(s => s.date)), lifted = new Set(S.sessions.filter(isLiftDay).map(s => s.date));
   let out = '';
   for (let i = 0; i < 7; i++) {
     const d = new Date(mon); d.setDate(mon.getDate() + i);
     const k = dk(d), wd = d.getDay();
     const planned = !!prog()[wd];
-    out += `<button class="wd ${k === today ? 'today' : ''} ${k === sel ? 'sel' : ''}" data-act="day" data-v="${k}"><span>${'SMTWTFS'[wd]}</span><small>${d.getDate()}</small><i class="${done.has(k) ? 'done' : planned ? 'plan' : 'rest'}"></i></button>`;
+    out += `<button class="wd ${k === today ? 'today' : ''} ${k === sel ? 'sel' : ''}" data-act="day" data-v="${k}"><span>${'SMTWTFS'[wd]}</span><small>${d.getDate()}</small><i class="${done.has(k) ? `done${lifted.has(k) ? '' : ' cardio'}` : planned ? 'plan' : 'rest'}"></i></button>`;
   }
   const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
   const label = ui.weekOff === 0 ? 'This week' : ui.weekOff === -1 ? 'Last week' : `${shortDate(dk(mon))} – ${shortDate(dk(sun))}`;
@@ -386,7 +455,7 @@ function weekStrip() {
       <button class="icon sm" data-act="week" data-v="-1" aria-label="Previous week">${I.back}</button>
       <span>${label}</span>
       <button class="icon sm" data-act="week" data-v="1" aria-label="Next week" ${ui.weekOff >= 0 ? 'disabled' : ''}>${I.chev}</button>
-    </div><div class="week" id="week">${out}</div>`;
+    </div><div class="week" id="week">${out}</div>${weekLine()}`;
 }
 
 function sRow(s) {
@@ -396,7 +465,7 @@ function sRow(s) {
   const d = fromDk(s.date);
   return `<button class="srow" data-act="open-session" data-id="${s.id}">
       <span class="sday"><b>${d.getDate()}</b><small>${d.toLocaleDateString(undefined, { weekday: 'short' })}</small></span>
-      <span class="pname">${esc(s.title)}<small>${mins(s.end - s.start)} min${sets ? ` · ${sets} sets` : ''}${run ? ` · ${esc(fmtRun(run))}` : ''}</small></span>
+      <span class="pname">${esc(s.title)}<small>${s.quick ? [durTxt(s), 'Quick log · tap to add details'].filter(Boolean).join(' · ') : `${durTxt(s)}${sets ? ` · ${sets} set${sets === 1 ? '' : 's'}` : ''}${run ? ` · ${esc(fmtRun(run))}` : ''}`.replace(/^ · /, '')}</small></span>
       ${prs ? `<b class="pr">${prs} PR</b>` : ''}${I.chev}</button>`;
 }
 
@@ -404,12 +473,15 @@ function sRow(s) {
 function vDayHero(k) {
   const list = S.sessions.filter(s => s.date === k), wd = fromDk(k).getDay(), cal = prog()[wd];
   const future = k > dk(new Date());
+  const nx = nextUp();
   return `
     <p class="eyebrow">${fmtDate(k, { weekday: 'long', month: 'short', day: 'numeric' })}</p>
     <h2 class="big">${list.length ? esc(list.map(s => s.title).join(' + ')) : future ? (cal ? esc(cal.title) : 'Rest Day') : 'Nothing logged'}</h2>
     ${list.length ? `<section class="card list day-list">${list.map(sRow).join('')}</section>`
       : `<p class="muted">${future ? (cal ? 'On the plan for this day.' : REST_NOTE) : cal ? `${esc(cal.title)} was on the plan.` : 'Rest day.'}</p>`}
-    <button class="btn link" data-act="day" data-v="${dk(new Date())}">Back to today</button>`;
+    ${future ? '' : quickPicker(k)}
+    ${!future && list.length && nx != null ? `<p class="muted small">Next in your cycle: ${esc(prog()[here(nx)].title)}</p>` : ''}
+    <button class="btn ${ui.logging ? 'ghost xl' : 'link'}" data-act="log-done">${ui.logging ? 'Done' : 'Back to today'}</button>`;
 }
 
 // Today's finished workout: totals up top, then each exercise with its sets as chips (PRs in gold).
@@ -430,7 +502,7 @@ function vDoneCard(w) {
   return `<section class="done-card">
     <p class="dn-head">${I.check} Done today</p>
     <div class="dn-stats">
-      <div><b>${mins(w.end - w.start)}</b><span>min</span></div>
+      <div><b>${w.end > w.start ? mins(w.end - w.start) : '–'}</b><span>min</span></div>
       <div><b>${sets}</b><span>sets</span></div>
       ${vol ? `<div><b>${Math.round(vol).toLocaleString()}</b><span>${unit()} volume</span></div>` : `<div><b>${exs.length}</b><span>exercises</span></div>`}
     </div>
@@ -441,7 +513,7 @@ const preview = p => `<ul class="preview">${p.ex.map(e => `<li><span>${esc(e.n)}
 
 function vHome() {
   const now = new Date(), today = dk(now), day = now.getDay(), a = S.active;
-  const sel = ui.selDay && ui.selDay !== today ? ui.selDay : null;
+  const sel = ui.selDay && ui.selDay !== today ? ui.selDay : ui.logging ? today : null;
   const todayDone = S.sessions.filter(s => s.date === today).at(-1);
   const gymNext = nextUp(), next = gymNext == null ? null : here(gymNext);
   // On a workout day, follow the cycle (the workout after the last one you did);
@@ -470,8 +542,8 @@ function vHome() {
     hero = `
       <p class="eyebrow">${DAYS[day]}</p>
       <h2 class="big">${esc(todayDone.title)}</h2>
-      ${vDoneCard(todayDone)}
-      <button class="btn ghost xl" data-act="open-session" data-id="${todayDone.id}">View Workout</button>
+      ${todayDone.quick ? `<p class="done-note">${I.check} Done today${durTxt(todayDone) ? ` · ${durTxt(todayDone)}` : ''}</p>` : vDoneCard(todayDone)}
+      <button class="btn ghost xl" data-act="open-session" data-id="${todayDone.id}">${todayDone.quick ? 'Add details' : 'View Workout'}</button>
       ${nx ? `<p class="muted small">Next in your cycle: ${esc(nx.title)}</p>` : ''}`;
   } else if (show != null) {
     const p = prog()[show];
@@ -481,7 +553,7 @@ function vHome() {
       <p class="eyebrow">${DAYS[day]}${gymShow !== day ? ' · Next in your cycle' : ''}</p>
       <h2 class="big">${esc(p.title)}</h2>
       ${preview(p)}
-      ${last ? `<p class="muted small">Last time ${fmtDate(last.date)} · ${mins(last.end - last.start)} min</p>` : ''}
+      ${last ? `<p class="muted small">Last time ${fmtDate(last.date)}${durTxt(last) ? ` · ${durTxt(last)}` : ''}</p>` : ''}
       <button class="btn primary xl" data-act="start" data-day="${show}">Start Workout</button>`;
   } else {
     const nx = next != null && prog()[next];
@@ -501,7 +573,8 @@ function vHome() {
       ${weekStrip()}
       ${a || sel ? '' : `<button class="loc-pill" data-act="loc">${I.pin}<span>${esc(curLoc().name)}</span>${I.down}</button>`}
       <section class="hero">${hero}</section>
-      ${a || sel ? '' : `<p class="eyebrow">${heroDay != null ? 'Or do a different workout' : 'Start a workout'}</p><div class="chips">${chips}</div>
+      ${a || sel ? '' : `<button class="rt-open" data-act="log-open">${I.check}<span><b>Log a day you missed</b><small>Just say what you did, no weights needed</small></span>${I.chev}</button>
+      <p class="eyebrow">${heroDay != null ? 'Or do a different workout' : 'Start a workout'}</p><div class="chips">${chips}</div>
       <button class="rt-open" data-act="rounds">${I.clock}<span><b>Timer</b><small>Countdown or intervals · boxing, jump rope, anything</small></span>${I.chev}</button>`}
       ${tip}
     </main>`;
@@ -539,8 +612,8 @@ function vWorkout() {
     <main class="page wk-page">
       ${editing ? `<section class="card when">
         <label><span>Date</span><input type="date" class="text-in" data-f="date" value="${w.date}"></label>
-        <label><span>Duration · min</span><input class="text-in" inputmode="numeric" data-f="mins" value="${mins(w.end - w.start)}"></label>
-      </section>` : ''}
+        <label><span>Duration · min</span><input class="text-in" inputmode="numeric" data-f="mins" value="${w.end > w.start ? mins(w.end - w.start) : ''}" placeholder="–"></label>
+      </section>${w.quick ? `<p class="muted small q-note">This day already counts. ${w.ex.length ? 'Check off anything you want to keep the numbers for, or leave it.' : 'Add an exercise if you want to keep the numbers.'}</p>` : ''}` : ''}
       ${warm}
       ${cards}
       <button class="btn ghost add" data-act="add-ex">${I.plus} Add exercise</button>
@@ -762,13 +835,12 @@ function spark(pts) {
 
 function vProgress() {
   const total = S.sessions.length;
-  const now = new Date(), mon = new Date(now); mon.setDate(now.getDate() - ((now.getDay() + 6) % 7)); mon.setHours(0, 0, 0, 0);
-  const week = S.sessions.filter(s => s.start >= mon.getTime()).length;
+  const week = weekCount();
   const d30 = Date.now() - 30 * 864e5;
   const miles = S.sessions.filter(s => s.start >= d30).reduce((a, s) => a + s.ex.reduce((b, ex) => b + (ex.t === 'run' && hasData(ex) ? n(ex.run.dist) : 0), 0), 0);
   const tiles = `<div class="tiles">
     <div class="tile"><b>${total}</b><span>Workouts</span></div>
-    <div class="tile"><b>${week}<small>/5</small></b><span>This week</span></div>
+    <div class="tile"><b>${week}<small>/${weekTarget()}</small></b><span>Days this week</span></div>
     <div class="tile"><b>${fw(Math.round(miles * 10) / 10)}</b><span>Miles · 30d</span></div></div>`;
 
   const groups = new Map();
@@ -1747,6 +1819,11 @@ function openSession(id) {
   const s = S.sessions.find(x => x.id === id);
   if (!s) return;
   ui.edit = JSON.parse(JSON.stringify(s));
+  // a quick log opens as its full workout, ready to fill in
+  if (s.quick && prog()[s.day]) {
+    const b = buildSession(here(baseDay(s.day)), s.start);
+    Object.assign(ui.edit, { day: b.day, title: b.title, ex: b.ex });
+  }
   ui.warmOpen = false;
   ui.back = { tab: ui.tab, screen: ui.screen };
   ui.screen = 'workout';
@@ -1761,7 +1838,12 @@ function leaveEdit() {
 function saveEdit() {
   const w = ui.edit;
   cleanSession(w);
-  if (!w.ex.some(hasData)) { toast('Nothing logged — delete the workout instead'); return; }
+  if (w.quick) {
+    // details added: a normal workout from now on. Nothing checked: still just a quick log.
+    if (w.ex.some(hasData)) { delete w.quick; delete w.kind; }
+    else { const o = S.sessions.find(s => s.id === w.id); Object.assign(w, { day: o.day, title: o.title, ex: [] }); }
+  }
+  if (!w.quick && !w.ex.some(hasData)) { toast('Nothing logged — delete the workout instead'); return; }
   const i = S.sessions.findIndex(s => s.id === w.id);
   if (i >= 0) S.sessions[i] = w;
   sortSessions(); save();
@@ -1970,7 +2052,7 @@ function hideSplash(b) {
 }
 
 const actions = {
-  tab: b => { ui.tab = b.dataset.v; ui.screen = null; ui.selDay = null; ui.weekOff = 0; render(); scrollTo(0, 0); },
+  tab: b => { ui.tab = b.dataset.v; ui.screen = null; ui.selDay = null; ui.logging = false; ui.weekOff = 0; render(); scrollTo(0, 0); },
   settings: () => openSettings(),
   start: b => startWorkout(+b.dataset.day),
   resume,
@@ -2010,6 +2092,19 @@ const actions = {
     ui.selDay = k === dk(new Date()) ? null : k;
     if (!ui.selDay) ui.weekOff = 0;
     render();
+  },
+  'log-open': () => {
+    const y = new Date(); y.setDate(y.getDate() - 1);
+    ui.logging = true; ui.selDay = dk(y); ui.weekOff = ui.selDay < dk(weekStart(0)) ? -1 : 0;
+    render(); scrollTo(0, 0);
+  },
+  'log-done': () => { ui.logging = false; ui.selDay = null; ui.weekOff = 0; render(); scrollTo(0, 0); },
+  quick: b => toggleQuick(b.dataset.date, b.dataset.day === '' ? null : +b.dataset.day, b.dataset.v, b.dataset.kind),
+  'quick-other': b => {
+    const { date, kind } = b.dataset, t = (prompt(kind === 'cardio' ? 'What cardio did you do?' : 'What did you work out?') || '').trim().slice(0, 40);
+    if (!t) return;
+    if (S.sessions.some(s => s.date === date && sameWork(s, null, t))) return toast(`${t} is already logged`);
+    toggleQuick(date, null, t, kind);
   },
   'edit-prog': b => openProgram(+b.dataset.d),
   'pe-back': () => {
