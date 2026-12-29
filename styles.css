@@ -879,3 +879,20 @@ html:has(#sheet.open), html:has(#sheet.open) body { overflow: hidden; }
 [data-theme="light"] #timer { --lead: #c2500a; }
 #timer.lead .tm-prog, [data-theme="neon"] #timer.lead .tm-prog { stroke: var(--lead); }
 #timer.lead .tm-num b, #timer.lead .tm-num span { color: var(--lead); }
+
+/* ---------- quick log + week summary ---------- */
+.wd i.done.cardio, .week-sum i.cardio { background: var(--gold); }
+[data-theme="neon"] .wd i.done.cardio { background: var(--gold); box-shadow: 0 0 6px var(--gold); }
+.week-sum { text-align: center; font-size: 13.5px; font-weight: 500; color: var(--muted); }
+.week-sum p { display: flex; justify-content: center; gap: 4px 16px; margin: 8px 0 0; }
+.week-sum b { color: var(--text); }
+.week-sum span { white-space: nowrap; }
+.week-sum i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
+.week-sum .wk-streak { display: block; margin-top: 4px; }
+.quick { margin-top: 24px; }
+.quick .lbl { margin: 14px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.hero .quick .muted.small { margin-top: 14px; }
+.quick .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.quick .chip svg { width: 16px; height: 16px; stroke-width: 2.8; }
+.quick .chip.on, [data-theme="neon"] .quick .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.q-note { margin: 0 4px 14px; }
