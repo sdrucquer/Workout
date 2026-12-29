@@ -285,6 +285,11 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 #timer.done .tm-ring { animation: tm-pop .4s ease-out; }
 @keyframes tm-pop { 0% { transform: scale(.94); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }
 .tm-sub { margin: 18px 0 auto; font-size: 15px; font-weight: 600; color: var(--muted); }
+.tm-sub p { margin: 0; text-align: center; }
+.tm-lead { display: flex; align-items: center; gap: 8px; min-height: 48px; margin: 16px auto 0; padding: 0 20px; border-radius: 24px; border: 2px solid var(--lead); color: var(--lead); font-weight: 700; font-size: 16px; }
+.tm-lead svg { width: 18px; height: 18px; }
+.tm-lead:disabled { visibility: hidden; }
+#timer { --lead: #c2500a; }
 .tm-btns { width: 100%; max-width: 528px; display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 10px; }
 .tm-btns .btn.xl { grid-column: 1 / -1; }
 .tm-b { min-height: 60px; border-radius: 16px; background: var(--surface); color: var(--text); font-weight: 700; font-size: 17px; display: flex; align-items: center; justify-content: center; gap: 8px; }
@@ -867,3 +872,10 @@ html:has(#sheet.open), html:has(#sheet.open) body { overflow: hidden; }
 .dm-phone { width: 168px; height: 252px; border-radius: 30px; }
 .dm-screen { border-radius: 23px; }
 .install { padding-bottom: 170px; }
+
+/* 3-second get-ready before a timed set */
+@media (prefers-color-scheme: dark) { #timer { --lead: #ff8a3d; } }
+[data-theme="dark"] #timer, [data-theme="neon"] #timer { --lead: #ff8a3d; }
+[data-theme="light"] #timer { --lead: #c2500a; }
+#timer.lead .tm-prog, [data-theme="neon"] #timer.lead .tm-prog { stroke: var(--lead); }
+#timer.lead .tm-num b, #timer.lead .tm-num span { color: var(--lead); }

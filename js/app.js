@@ -1550,6 +1550,20 @@ function startWork(sec, work, ready = false) {
   ui.rest = { end: Date.now() + sec * 1000, total: sec, rung: false, work, paused: ready ? sec * 1000 : null, ready, min: false, done: false, cue: null };
   renderRest(true);
 }
+// Optional 3-second "get ready" before the set, in orange. It dings, then the real countdown starts.
+const LEAD = 3;
+function startLead(r) {
+  wakeAudio();
+  keepAwake(true);
+  Object.assign(r, { lead: true, full: r.total, total: LEAD, end: Date.now() + LEAD * 1000, paused: null, ready: false, cue: null });
+  renderRest(true);
+}
+function endLead(r, go = true) {
+  const sec = r.full;
+  Object.assign(r, { lead: false, total: sec, end: Date.now() + sec * 1000, paused: go ? null : sec * 1000, ready: !go, cue: null });
+  if (go) { tone(1319, 0.7, 0, 0.4); navigator.vibrate?.(250); } else keepAwake(false);
+  renderRest(true);
+}
 const workLeft = r => (r.paused != null ? r.paused : r.end - Date.now());
 // The next set of a timed exercise still to do, after the one just finished (-1 if none).
 const nextTimedSet = k => (k.ex && k.set && S.active?.ex.includes(k.ex)
@@ -1603,7 +1617,7 @@ const RING = 2 * Math.PI * 92;
 function renderRest(rebuild = false) {
   const r = ui.rest;
   const visible = r && ui.screen === 'workout' && !ui.edit;
-  if (r?.work && !r.done && r.paused == null && Date.now() >= r.end) return r.gap ? endGap(r) : finishWork(r);
+  if (r?.work && !r.done && r.paused == null && Date.now() >= r.end) return r.lead ? endLead(r) : r.gap ? endGap(r) : finishWork(r);
   // big timer
   if (visible && r.work && !r.min) {
     $rest.className = ''; $rest.innerHTML = '';
@@ -1619,7 +1633,7 @@ function renderRest(rebuild = false) {
     $rest.innerHTML = `<div class="rest-bar" style="transform:scaleX(${r.done ? 1 : Math.max(0, Math.min(1, left / r.total))})"></div>
       <button class="rest-t" data-act="tm-max">${r.gap ? `Rest ${fmtDur(left)} · then set ${r.work.ex.sets.indexOf(r.work.set) + 1}${r.paused != null ? ' · Paused' : ''}`
         : `${esc(r.work.label)} ${r.done ? '· Done' : r.paused != null ? `${fmtDur(left)} · Paused` : fmtDur(left)}`}</button>
-      ${r.done ? '' : `<button data-act="tm-pause">${r.paused != null ? 'Go' : 'Pause'}</button>`}<button data-act="rest-x" aria-label="Stop">✕</button>`;
+      ${r.done ? '' : `<button data-act="tm-pause">${r.lead ? 'Cancel' : r.paused != null ? 'Go' : 'Pause'}</button>`}<button data-act="rest-x" aria-label="Stop">✕</button>`;
     return;
   }
   const left = Math.ceil((r.end - Date.now()) / 1000);
@@ -1631,7 +1645,7 @@ function renderRest(rebuild = false) {
     <span class="rest-t">${left > 0 ? `Rest ${fmtDur(left)}` : 'Go'}</span>
     <button data-act="rest-add">+30</button><button data-act="rest-x" aria-label="Dismiss">✕</button>`;
 }
-const baseState = r => (r.done ? 'done' : r.ready ? 'ready' : r.paused != null ? 'paused' : 'run');
+const baseState = r => (r.done ? 'done' : r.lead ? 'lead' : r.ready ? 'ready' : r.paused != null ? 'paused' : 'run');
 const timerState = r => (r.gap ? 'gap ' : '') + baseState(r);
 function buildTimer(r) {
   const st = baseState(r);
@@ -1642,26 +1656,27 @@ function buildTimer(r) {
       <p class="eyebrow">${r.gap ? 'Rest · ' : ''}${esc(r.work.label)}</p>
       <button class="icon" data-act="rest-x" aria-label="Stop timer">✕</button>
     </div>
-    <button class="tm-ring" ${st === 'done' ? 'data-act="rest-x"' : 'data-act="tm-pause"'} aria-label="${st === 'run' ? 'Pause' : st === 'done' ? 'Close' : 'Start'}">
+    <button class="tm-ring" ${st === 'done' ? 'data-act="rest-x"' : 'data-act="tm-pause"'} aria-label="${st === 'run' ? 'Pause' : st === 'lead' ? 'Cancel countdown' : st === 'done' ? 'Close' : 'Start'}">
       <svg viewBox="0 0 200 200" aria-hidden="true"><circle class="tm-track" cx="100" cy="100" r="92"/><circle class="tm-prog" cx="100" cy="100" r="92" stroke-dasharray="${RING}" stroke-dashoffset="0"/></svg>
       <span class="tm-num">${st === 'done' ? `<i class="tm-check">${I.check}</i><b class="tm-done">Done</b>` : '<b data-tm="t"></b>'}<span data-tm="s"></span></span>
       <i class="tm-ripple" aria-hidden="true"></i>
     </button>
-    <p class="tm-sub">${esc(r.work.sub || '')}</p>
+    <div class="tm-sub"><p>${esc(r.work.sub || '')}</p>
+      <button class="tm-lead" data-act="tm-lead" ${st === 'ready' ? '' : 'disabled'}>${I.clock}${LEAD}s countdown</button></div>
     <div class="tm-btns">${st === 'done'
       ? `<button class="btn primary xl" data-act="rest-x">${r.next >= 0 ? `Rest, then set ${r.next + 1}` : r.work.ex?.rest && S.settings.rest ? 'Start rest' : 'Close'}</button>`
       : `${r.gap ? '<button class="tm-b" data-act="tm-skip">Skip</button>' : `<button class="tm-b" data-act="tm-reset" ${st === 'ready' ? 'disabled' : ''}>Reset</button>`}
-         <button class="tm-b main" data-act="tm-pause">${st === 'ready' ? `${I.play}Start` : st === 'paused' ? `${I.play}Resume` : `${I.pause}Pause`}</button>
-         <button class="tm-b" data-act="rest-add">+15s</button>`}</div>`;
+         <button class="tm-b main" data-act="tm-pause">${st === 'ready' ? `${I.play}Start` : st === 'paused' ? `${I.play}Resume` : st === 'lead' ? 'Cancel' : `${I.pause}Pause`}</button>
+         <button class="tm-b" data-act="rest-add" ${st === 'lead' ? 'disabled' : ''}>+15s</button>`}</div>`;
 }
 function tickTimer(r) {
   const ms = Math.max(0, workLeft(r)), left = Math.ceil(ms / 1000);
   const t = $timer.querySelector('[data-tm=t]'), sub = $timer.querySelector('[data-tm=s]'), ring = $timer.querySelector('.tm-prog');
-  if (t) t.textContent = fmtDur(left);
+  if (t) t.textContent = r.lead ? Math.max(1, left) : fmtDur(left);
   if (sub) sub.textContent = r.done ? (r.next >= 0 || !r.work.set ? `${fmtDur(r.total)} held` : `All ${r.work.ex.sets.length} sets done`)
-    : r.ready ? 'Tap to start' : r.paused != null ? 'Paused · tap to resume' : r.gap ? 'Rest · tap to pause' : 'Tap to pause';
+    : r.lead ? 'Get ready' : r.ready ? 'Tap to start' : r.paused != null ? 'Paused · tap to resume' : r.gap ? 'Rest · tap to pause' : 'Tap to pause';
   ring?.setAttribute('stroke-dashoffset', r.done ? 0 : (RING * (1 - Math.min(1, ms / (r.total * 1000)))).toFixed(1));
-  $timer.classList.toggle('last', !r.done && left <= 3);
+  $timer.classList.toggle('last', !r.done && !r.lead && left <= 3);
   // 3-2-1 ticks before the end
   if (!r.done && r.paused == null && left <= 3 && left >= 1 && r.cue !== left) { r.cue = left; tone(660, 0.12, 0, 0.25); }
 }
@@ -2134,7 +2149,7 @@ const actions = {
   export: exportData,
   import: importData,
   'rest-add': () => {
-    const r = ui.rest; if (!r || r.done) return;
+    const r = ui.rest; if (!r || r.done || r.lead) return;
     const by = r.work ? 15 : 30;
     if (r.paused != null) r.paused += by * 1000;
     else r.end = Math.max(r.end, Date.now()) + by * 1000;
@@ -2149,8 +2164,10 @@ const actions = {
     renderRest(true);
   },
   'tm-skip': () => { const r = ui.rest; if (r?.gap) endGap(r); },
+  'tm-lead': () => { const r = ui.rest; if (r?.work && r.ready) startLead(r); },
   'tm-pause': () => {
     const r = ui.rest; if (!r?.work || r.done) return;
+    if (r.lead) return endLead(r, false);
     wakeAudio();
     if (r.paused != null) { r.end = Date.now() + r.paused; r.paused = null; r.ready = false; keepAwake(true); }
     else { r.paused = Math.max(0, r.end - Date.now()); keepAwake(false); }
@@ -2158,6 +2175,7 @@ const actions = {
   },
   'tm-reset': () => {
     const r = ui.rest; if (!r?.work || r.done) return;
+    if (r.lead) return endLead(r, false);
     if (r.paused != null) r.paused = r.total * 1000; else r.end = Date.now() + r.total * 1000;
     r.cue = null; renderRest(true);
   },
